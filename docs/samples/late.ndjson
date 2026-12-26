@@ -1,0 +1,1 @@
+{"version":1,"accountId":"Aster Labs","periodStart":"2026-01-01","source":"meter","eventId":"late","occurredAt":"2026-01-18T12:00:00Z","receivedAt":"2026-01-19T12:00:00Z","environment":"production","quantity":10000,"operation":"usage","target":""}

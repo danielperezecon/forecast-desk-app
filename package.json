@@ -1,0 +1,38 @@
+{
+  "name": "forecast-desk",
+  "description": "A local, synthetic usage and quote review with a reproducible stale-approval failure",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.12.0 <25"
+  },
+  "scripts": {
+    "start": "next start -H 127.0.0.1 -p 3417",
+    "test": "node --test core.test.ts api.test.ts tools/client.test.mjs lab/policy.test.ts lab/scenarios.test.ts replay/import.test.ts replay/history.test.ts",
+    "check": "make check",
+    "dev": "next dev -H 127.0.0.1 -p 3417",
+    "build": "next build",
+    "typecheck": "tsc --noEmit",
+    "browser": "node tools/browser.mjs",
+    "verify": "make verify",
+    "build:hosted": "next build apps/hosted",
+    "start:hosted": "next start apps/hosted -H 127.0.0.1 -p 3418"
+  },
+  "dependencies": {
+    "better-auth": "1.7.32",
+    "next": "16.5.3",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.66.1",
+    "typescript": "5.9.3"
+  }
+}

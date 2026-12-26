@@ -1,0 +1,57 @@
+x-app: &app
+  user: "${FD_UID:?run bin/fd}:${FD_GID:?run bin/fd}"
+  read_only: true
+  tmpfs: ["/tmp:mode=1777,size=64m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+services:
+  db:
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    environment:
+      POSTGRES_DB: forecast
+      POSTGRES_USER: fd_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_parameter_max_length_on_error=0"]
+    secrets: [admin]
+    volumes: ["data:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fd_admin", "-d", "forecast"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+  operator:
+    <<: *app
+    profiles: [setup]
+    build:
+      context: .
+      target: operator
+    secrets: [admin, migrate, FD_IDENTITY_PASSWORD, FD_DOMAIN_PASSWORD]
+  web:
+    <<: *app
+    build:
+      context: .
+      target: web
+    ports: ["127.0.0.1:3418:3418"]
+    secrets: [FD_SECRET, FD_IDENTITY_PASSWORD, FD_DOMAIN_PASSWORD]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3418/api/ready').then(r=>process.exit(r.ok?0:1))"]
+      interval: 4s
+      timeout: 8s
+      retries: 15
+    stop_grace_period: 20s
+volumes:
+  data:
+    labels:
+      org.forecast-desk.installation: ${FD_INSTALL:?run bin/fd}
+secrets:
+  admin:
+    file: ${FD_STATE:?run bin/fd}/admin
+  migrate:
+    file: ${FD_STATE}/migrate
+  FD_SECRET:
+    file: ${FD_STATE}/FD_SECRET
+  FD_IDENTITY_PASSWORD:
+    file: ${FD_STATE}/FD_IDENTITY_PASSWORD
+  FD_DOMAIN_PASSWORD:
+    file: ${FD_STATE}/FD_DOMAIN_PASSWORD

@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+umask 077
+die() { echo "$*" >&2; exit 1; }
+usage='Usage: ./bin/fd up | provision [password-file] | status | stop | backup | restore /absolute/backup-file'
+cmd=${1:-}
+case $cmd in
+  up|stop|status|backup) [[ $# == 1 ]] || die "$usage" ;;
+  provision) [[ $# -le 2 ]] || die "$usage" ;;
+  restore) [[ $# == 2 ]] || die "$usage" ;;
+  *) die "$usage" ;;
+esac
+[[ $(uname -sm) == 'Linux x86_64' && $UID != 0 ]] || die 'Run as an ordinary Linux x86-64 user.'
+[[ -z ${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}${DOCKER_API_VERSION:-}${BUILDKIT_HOST:-}${BUILDX_BUILDER:-} && $(docker context show) == default ]] || die 'Select the local default Docker context and unset Docker overrides.'
+unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_REMOVE_ORPHANS
+export COMPOSE_DISABLE_ENV_FILE=1 BUILDX_BUILDER=default
+engine=$(docker version --format '{{.Server.Version}} {{.Server.Os}} {{.Server.Arch}}') || die 'Local Docker Engine unavailable.'
+plugin=$(docker compose version --short)
+[[ $engine =~ ^([0-9]+)\..*\ linux\ amd64$ && ${BASH_REMATCH[1]} -ge 28 ]] || die 'Use Linux amd64 Engine 28 or newer.'
+[[ $plugin =~ ^v?([0-9]+)\.([0-9]+) && ( ${BASH_REMATCH[1]} -gt 2 || ( ${BASH_REMATCH[1]} -eq 2 && ${BASH_REMATCH[2]} -ge 30 ) ) ]] || die 'Use Docker Compose 2.30 or newer.'
+instance=${FD_INSTANCE:-local}
+[[ $instance =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die 'Choose a short lower-case instance name.'
+project=fdhost-$UID-$instance
+cd -P -- "$(dirname -- "$0")/.."
+parent=$HOME/.local/state/forecast-desk
+[[ $parent == /* && $parent != *','* && $parent != *$'\n'* ]] || die 'Use an absolute local home directory.'
+mkdir -p "$parent"
+[[ ! -L $parent && $(stat -c %u:%a "$parent") == "$UID:700" && $(realpath "$parent")/ != "$PWD/"* ]] || die 'Use a private state directory outside the checkout.'
+export FD_STATE=$parent/$instance FD_UID=$UID FD_GID=$(id -g)
+exec 9>"$parent/$instance.lock"
+flock -n 9 || die 'This installation is busy.'
+volume=${project}_data
+existing=$(docker volume ls -q --filter "name=^${volume}$")
+projects=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+files=(admin migrate FD_DOMAIN_PASSWORD FD_IDENTITY_PASSWORD FD_SECRET)
+recover='Incomplete or mismatched installation. Do not initialize over it; recover its state or restore into a new instance.'
+private() { [[ -f $1 && ! -L $1 && $(stat -c %u:%a "$1") == "$UID:600" ]] || die 'Expected an owner-only regular file (mode 600).'; }
+check_port() {
+  local bindings
+  bindings=$(docker ps --format '{{.Ports}}')
+  if [[ $bindings == *':3418->'* ]] || awk '$2 ~ /:0D5A$/ && $4=="0A" {busy=1} END{exit !busy}' /proc/net/tcp /proc/net/tcp6; then
+    die 'Port 3418 busy. Stop your other evaluation instance or choose a different host.'
+  fi
+}
+if [[ $cmd == restore ]]; then
+  [[ $2 == /* && ! -e $FD_STATE ]] || die 'Restore requires an absolute backup path and a new FD_INSTANCE.'
+  private "$2"
+  [[ $(head -c 5 "$2") == PGDMP ]] || die 'Expected a trusted PostgreSQL custom archive.'
+fi
+if [[ ! -e $FD_STATE ]]; then
+  [[ ( $cmd == up || $cmd == restore ) && ! -L $FD_STATE && -z $existing$projects ]] || die "$recover"
+  check_port
+  node_image=$(awk 'NR==1 {print $2}' Dockerfile)
+  temp=$(mktemp -d "$parent/.new.XXXXXXXX")
+  docker run --rm --network none --read-only --user "$FD_UID:$FD_GID" --cap-drop ALL \
+    --mount "type=bind,src=$temp,dst=/init" "$node_image" node -e '
+      for(const name of process.argv.slice(1)) require("node:fs").writeFileSync("/init/"+name,
+        require("node:crypto").randomBytes(32).toString("hex"), {mode:0o600,flag:"wx"})' "${files[@]}" installation
+  printf '%s\n' "$PWD" > "$temp/checkout"
+  (cd "$temp"; sha256sum "${files[@]}" installation checkout > checksums)
+  if [[ $cmd == restore ]]; then touch "$temp/restoring"; fi
+  mv -T "$temp" "$FD_STATE"
+elif [[ -f $FD_STATE/restoring && $cmd != stop ]]; then die "$recover"; fi
+[[ ! -L $FD_STATE && $(stat -c %u:%a "$FD_STATE") == "$UID:700" ]] || die "$recover"
+for file in installation checkout checksums; do private "$FD_STATE/$file"; done
+if [[ $cmd == stop ]]; then
+  # Stopping requires a verified installation, not working credentials.
+  (cd "$FD_STATE"; sha256sum installation checkout | cmp -s - <(tail -n 2 checksums)) || die "$recover"
+else
+  for file in "${files[@]}"; do private "$FD_STATE/$file"; done
+  (cd "$FD_STATE"; sha256sum --status -c checksums) || die "$recover"
+fi
+[[ $(<"$FD_STATE/checkout") == "$PWD" ]] || die 'Use the original checkout or choose a separate FD_INSTANCE.'
+export FD_INSTALL=$(<"$FD_STATE/installation")
+if [[ -n $existing ]]; then
+  [[ $(docker volume inspect -f '{{index .Labels "org.forecast-desk.installation"}}' "$volume") == "$FD_INSTALL" ]] || die "$recover"
+elif [[ -f $FD_STATE/initialized || -n $projects ]]; then die "$recover"; fi
+compose() { docker compose --env-file /dev/null -p "$project" -f compose.selfhost.yaml --profile setup "$@"; }
+operator() { compose run --rm --no-deps -T operator "$@"; }
+admin() { compose exec -T db "$@"; }
+compose config -q
+ready() {
+  compose exec -T web node -e "fetch('http://127.0.0.1:3418/api/ready', {signal:AbortSignal.timeout(8000)})
+    .then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))" || die 'Web is not ready. Check database access and run ./bin/fd up.'
+  echo 'North: http://127.0.0.1:3418/w/10000000-0000-4000-8000-000000000001/Aster%20Labs/FD-001'
+  echo 'South: http://127.0.0.1:3418/w/20000000-0000-4000-8000-000000000002/Aster%20Labs/FD-001'
+}
+case $cmd in
+  stop) compose down ;;
+  status) compose ps -a; ready ;;
+  up|restore)
+    running=$(compose ps -q web)
+    if [[ -n $running ]]; then compose stop web; fi
+    check_port
+    compose build web operator
+    compose up -d --wait --wait-timeout 120 db
+    touch "$FD_STATE/initialized"
+    if [[ $cmd == restore ]]; then
+      operator restore-roles
+      admin pg_restore --exit-on-error --single-transaction -U fd_admin -d forecast < "$2" 2>/dev/null || die 'Restore failed. Keep the source and retry with a new instance.'
+      operator invalidate
+    fi
+    operator bootstrap
+    operator migrate
+    operator verify
+    # Compose can leave a published process after a health timeout.
+    trap 'compose stop web' EXIT
+    compose up -d --wait --wait-timeout 120 web || die 'Web failed. Check port 3418, credentials and database readiness.'
+    ready
+    if [[ $cmd == restore ]]; then rm "$FD_STATE/restoring"; fi
+    trap - EXIT ;;
+  provision)
+    ready
+    if [[ $# == 2 ]]; then
+      [[ $2 == /* ]] || die 'Use an absolute password-file path.'
+      private "$2"
+      operator provision < "$2"
+    else
+      IFS= read -rsp 'Seller password: ' seller; echo
+      IFS= read -rsp 'Reviewer password: ' reviewer; echo
+      printf '%s\n' "$seller" "$reviewer" | operator provision
+    fi
+    echo 'Synthetic accounts: seller@example.invalid and reviewer@example.invalid' ;;
+  backup)
+    dump=$(mktemp "$FD_STATE/backup.XXXXXXXX")
+    if admin pg_dump -Fc -U fd_admin -d forecast > "$dump" && admin pg_restore --list < "$dump" >/dev/null; then
+      mv "$dump" "$dump.pgcustom"
+      echo "$dump.pgcustom"
+    else rm -f "$dump"; die 'Backup failed.'; fi ;;
+esac

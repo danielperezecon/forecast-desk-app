@@ -1,0 +1,18 @@
+services:
+  demo:
+    build:
+      context: .
+      target: demo
+    ports: ["127.0.0.1:3417:3417"]
+    volumes: ["sqlite:/state"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777,size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3417/api/v1/review').then(r=>process.exit(r.ok?0:1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+volumes:
+  sqlite:
