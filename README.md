@@ -2,11 +2,11 @@
 
 Forecast Desk lets revenue teams compare a usage forecast with the evidence behind a fixed offer.
 
+[Watch the Forecast Desk launch video (41 seconds)](https://github.com/user-attachments/assets/7c8b8b71-1095-4cb5-8b0f-6a078a4e5604)
+
 **Synthetic example · authenticated workspace.** A late delivery raised projected usage from **180,000 to 195,000 units**. The approved price stayed at **$170,000**. Choose **View revision 3** to find `meter / late` in History.
 
 [Try the simulation](#try-a-simulated-correction) · [Reproduce the approval](#reproduce-the-approval) · [Walkthrough](docs/walkthrough.md) · [Engineering case study](docs/case-study.md)
-
-![North reviewer comparing Aster Labs at approval (90%) and now (97.5%): one follow-up at evidence revision 3, fixed offer v3 unchanged at $170,000.](docs/comparison.png)
 
 ## Evaluate with Docker
 
